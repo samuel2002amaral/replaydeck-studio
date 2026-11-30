@@ -37,6 +37,10 @@ public:
 		return g > d ? g : d;
 	}
 	const std::string &encoderName() const { return encName; }
+	/* chip que comprime de verdade: "NVIDIA", "Intel", "AMD", "Apple" ou "processador" */
+	const char *chipLabel() const;
+	/* pediu a placa Intel e ela não abriu */
+	bool intelFailed() const { return intelFallback; }
 	size_t pendingMB() const { return rec ? rec->pendingMB() : 0; }
 	void rawFrame(struct video_data *frame) { onRawFrame(frame); }
 	void encodedPacket(struct encoder_packet *pkt); /* Studio: caminho da placa de vídeo */
@@ -57,6 +61,7 @@ private:
 	std::shared_ptr<Recording> rec;
 	std::string basePath;
 	std::string encName;
+	bool intelFallback = false;
 
 	obs_view_t *view = nullptr;
 	video_t *video = nullptr;

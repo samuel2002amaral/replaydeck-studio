@@ -116,6 +116,8 @@ public:
 	std::string sessionDir();
 	uint64_t droppedFrames();
 	size_t diskBacklogMB(); /* maior fila esperando o disco entre as câmeras */
+	/* chips que estão comprimindo: "NVIDIA 3 · Intel 2"; intelFailed = alguma pediu Intel e não abriu */
+	std::string chipSummary(bool &intelFailed);
 
 	/* canais */
 	PlaybackChannel &channel(int i) { return *channels[i]; }

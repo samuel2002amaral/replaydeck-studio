@@ -394,6 +394,8 @@ void selfTest(QMainWindow *window)
 		cfg.cameras[1] = "CAM 2";
 		if (qEnvironmentVariableIsSet("RDS_REPLAY_METADE"))
 			cfg.camDivisor[1] = 2; /* teste: CAM 2 "manda 30 fps" */
+		if (qEnvironmentVariableIsSet("RDS_REPLAY_INTEL"))
+			cfg.camEncoder[1] = "h264_qsv"; /* teste: CAM 2 na placa Intel */
 		cfg.outputDir = (QDir::tempPath() + "/rds-replay-teste").toUtf8().constData();
 		engine().setConfig(cfg);
 		e.cutTo(e.inputs().first()->id);
@@ -464,6 +466,9 @@ void selfTest(QMainWindow *window)
 		engine().recordingStats(bytes, sec);
 		blog(LOG_INFO, "[teste-replay] gravado: %.1f MB em %.1f s, quadros perdidos: %llu", bytes / 1e6, sec,
 		     (unsigned long long)engine().droppedFrames());
+		bool alarm = false, rec = false;
+		const QString foot = statusText(alarm, rec);
+		blog(LOG_INFO, "[teste-replay] rodapé: %s (alarme=%d)", foot.toUtf8().constData(), alarm);
 	});
 	step(10500, [window] { window->close(); });
 }
@@ -492,7 +497,14 @@ QString statusText(bool &alarm, bool &recording)
 	QString t = lost ? QString("⚠ Replay perdeu %1 quadros").arg(lost) : QString("● Replay gravando · 0 perdidos");
 	if (backlog >= 64)
 		t += QString(" · disco atrasado (%1 MB na fila)").arg(backlog);
-	alarm = lost > 0 || backlog >= 256;
+	/* qual chip comprime cada câmera (NVIDIA 3 · Intel 2); processador ou Intel que falhou = aviso */
+	bool intelFailed = false;
+	const QString chips = QString::fromStdString(e.chipSummary(intelFailed));
+	if (!chips.isEmpty())
+		t += " · " + chips;
+	if (intelFailed)
+		t += " · ⚠ Intel não abriu (veja o log)";
+	alarm = lost > 0 || backlog >= 256 || intelFailed;
 	return t;
 }
 

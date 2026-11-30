@@ -200,9 +200,23 @@ bool CameraRecorder::start(std::string &err)
 		const char *forced = getenv("RDS_REPLAY_OBS_ENCODER"); /* testes: obs_x264 */
 #ifdef __APPLE__
 		const bool wantNv = false; /* Mac não tem NVIDIA */
+		const bool wantQsv = false;
 #else
-		const bool wantNv = cfg.encoder == "auto" || cfg.encoder.find("nvenc") != std::string::npos;
+		/* placa Intel (Quick Sync do motor); se ela não abrir, a câmera grava na NVIDIA,
+		 * nunca no processador escondido */
+		const bool wantQsv = cfg.encoder.find("qsv") != std::string::npos;
+		const bool wantNv = wantQsv || cfg.encoder == "auto" || cfg.encoder.find("nvenc") != std::string::npos;
 #endif
+		if (!forced && wantQsv) {
+			std::string qerr;
+			const char *qid = cfg.encoder.find("hevc") != std::string::npos ? "obs_qsv11_hevc_soft"
+											: "obs_qsv11_soft_v2";
+			if (startGpu(qid, qerr))
+				return true;
+			intelFallback = true;
+			rlog(LOG_WARNING, "cam %d: placa Intel indisponível (%s) — usando a placa padrão", index + 1,
+			     qerr.c_str());
+		}
 		const char *id = forced ? forced
 				 : cfg.encoder.find("hevc") != std::string::npos ? "obs_nvenc_hevc_tex"
 										  : "obs_nvenc_h264_tex";
@@ -447,6 +461,7 @@ bool CameraRecorder::startGpu(const char *id, std::string &err)
 	}
 	const bool hevc = strstr(id, "hevc") != nullptr;
 	const bool x264 = strcmp(id, "obs_x264") == 0;
+	const bool qsv = strstr(id, "qsv") != nullptr;
 	const int q = cfg.cq > 0 ? cfg.cq : 18;
 
 	/* só quadros-chave (cada quadro abre sozinho: ré, quadro a quadro), qualidade constante,
@@ -458,6 +473,25 @@ bool CameraRecorder::startGpu(const char *id, std::string &err)
 		obs_data_set_string(s, "preset", "veryfast");
 		obs_data_set_string(s, "tune", "zerolatency");
 		obs_data_set_string(s, "x264opts", "keyint=1:min-keyint=1:scenecut=0:bframes=0");
+		obs_data_set_bool(s, "repeat_headers", true);
+	} else if (qsv) {
+		/* Intel: o quadro sai da NVIDIA já em NV12 e a Intel comprime; "rds_intra" é o ajuste do
+		 * motor (tools/patch-obs.py) que grava só quadros-chave e aceita taxa acima de 65 Mbps */
+		const int kbps = cfg.bitrateMbps * 1000 / std::max(1, cfg.fpsDivisor);
+		if (cfg.cq > 0) {
+			obs_data_set_string(s, "rate_control", "CQP");
+			obs_data_set_int(s, "cqp", q);
+		} else {
+			obs_data_set_string(s, "rate_control", "CBR");
+			obs_data_set_int(s, "bitrate", kbps);
+			obs_data_set_int(s, "max_bitrate", kbps);
+		}
+		obs_data_set_bool(s, "rds_intra", true);
+		obs_data_set_string(s, "target_usage", "TU4");
+		obs_data_set_string(s, "profile", hevc ? "main" : "high");
+		obs_data_set_string(s, "latency", "ultra-low");
+		obs_data_set_int(s, "bf", 0);
+		obs_data_set_int(s, "keyint_sec", 1);
 		obs_data_set_bool(s, "repeat_headers", true);
 	} else {
 		if (cfg.cq > 0) {
@@ -538,19 +572,38 @@ bool CameraRecorder::startGpu(const char *id, std::string &err)
 		return false;
 	}
 	encName = id;
-	rlog(LOG_INFO, "cam %d: gravando '%s' %ux%u @ %u/%u com %s na placa de vídeo (sem cópia) -> %s", index + 1,
-	     obs_source_get_name(source), width, height, fpsNum, fpsDen, id, rec->path.c_str());
+	rlog(LOG_INFO, "cam %d: gravando '%s' %ux%u @ %u/%u com %s %s -> %s", index + 1, obs_source_get_name(source),
+	     width, height, fpsNum, fpsDen, id,
+	     qsv ? "na placa Intel" : strstr(id, "_tex") ? "na placa de vídeo (sem cópia)" : "", rec->path.c_str());
 	return true;
 }
 
 void CameraRecorder::encodedPacket(struct encoder_packet *pkt)
 {
-	/* mesmo relógio das outras câmeras: horário do quadro (dts = pts, tudo quadro-chave) */
-	const int64_t tsNs = pkt->dts_usec * 1000;
+	/* mesmo relógio das outras câmeras: horário do quadro. Tudo quadro-chave, então pts = dts;
+	 * mesmo assim conta pelo pts (o Quick Sync calcula o dts por conta própria) */
+	int64_t tsUs = pkt->dts_usec;
+	if (pkt->pts != pkt->dts && pkt->timebase_den > 0)
+		tsUs += (pkt->pts - pkt->dts) * 1000000LL * pkt->timebase_num / pkt->timebase_den;
+	const int64_t tsNs = tsUs * 1000;
 	if (tsNs < (int64_t)startTs)
 		return;
 	const int64_t frameNo = (tsNs - (int64_t)startTs + (int64_t)frameIntervalNs / 2) / (int64_t)frameIntervalNs;
 	rec->append(frameNo, pkt->data, pkt->size);
+}
+
+const char *CameraRecorder::chipLabel() const
+{
+	const std::string &n = encName;
+	if (n.find("qsv") != std::string::npos)
+		return "Intel";
+	if (n.find("nvenc") != std::string::npos)
+		return "NVIDIA";
+	if (n.find("amf") != std::string::npos)
+		return "AMD";
+	if (n.find("videotoolbox") != std::string::npos)
+		return "Apple";
+	return n.empty() ? "" : "processador";
 }
 
 void registerReplayCaptureOutput()

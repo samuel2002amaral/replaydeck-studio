@@ -115,3 +115,47 @@ if plug.exists():
     t = t.replace(old, "\t(void)vcam_installed;\n\tobs_register_output(&virtualcam_info); /* ReplayDeck Studio */\n")
     plug.write_text(t, encoding="utf-8")
     print("patch-obs: câmera virtual sempre disponível")
+
+# Intel Quick Sync (obs-qsv11): o replay grava cada quadro inteiro (só quadros-chave), para o VAR abrir
+# qualquer quadro na hora. O plugin original só aceita um quadro-chave a cada 1 s ou mais, e guarda a taxa
+# em 16 bits (até 65 Mbps); o replay usa até 220 Mbps. Com "rds_intra" ligado: GOP de 1 quadro, todo
+# quadro IDR e a taxa alta com o multiplicador do próprio Quick Sync. Sem "rds_intra" nada muda.
+qsv = obs / "plugins" / "obs-qsv11"
+if (qsv / "obs-qsv11.c").exists():
+    def qsv_patch(name, old, new, what):
+        p = qsv / name
+        t = p.read_text(encoding="utf-8")
+        if t.count(old) != 1:
+            sys.exit(f"patch-obs: obs-qsv11 mudou ({name}: {what})")
+        p.write_text(t.replace(old, new), encoding="utf-8")
+
+    qsv_patch("QSV_Encoder.h", "\tbool bRepeatHeaders;\n} qsv_param_t;",
+              "\tbool bRepeatHeaders;\n\tbool bRdsIntra;   /* ReplayDeck: só quadros-chave */\n"
+              "\tmfxU32 nRdsKbps;  /* ReplayDeck: taxa sem o limite de 16 bits */\n} qsv_param_t;", "qsv_param_t")
+    qsv_patch("obs-qsv11.c", "\tobsqsv->params.bRepeatHeaders = repeat_headers;\n",
+              "\tobsqsv->params.bRepeatHeaders = repeat_headers;\n"
+              "\tobsqsv->params.bRdsIntra = obs_data_get_bool(settings, \"rds_intra\"); /* ReplayDeck */\n"
+              "\tobsqsv->params.nRdsKbps = target_bitrate > 0 ? (mfxU32)target_bitrate : 0;\n", "update_params")
+    qsv_patch("QSV_Encoder_Internal.cpp", "\tmemset(&m_co2, 0, sizeof(mfxExtCodingOption2));\n",
+              """\t/* ReplayDeck: só quadros-chave, todos IDR; taxa alta com o multiplicador */
+\tif (pParams->bRdsIntra) {
+\t\tm_mfxEncParams.mfx.GopPicSize = 1;
+\t\tm_mfxEncParams.mfx.GopRefDist = 1;
+\t\tm_mfxEncParams.mfx.IdrInterval = codec == QSV_CODEC_HEVC ? 1 : 0;
+\t\tif (pParams->nRateControl == MFX_RATECONTROL_CBR && pParams->nRdsKbps > 0) {
+\t\t\tconst mfxU32 kbps = pParams->nRdsKbps;
+\t\t\tconst mfxU16 mult = (mfxU16)(kbps / 60000 + 1);
+\t\t\tm_mfxEncParams.mfx.BRCParamMultiplier = mult;
+\t\t\tm_mfxEncParams.mfx.TargetKbps = (mfxU16)(kbps / mult);
+\t\t\tm_mfxEncParams.mfx.BufferSizeInKB = (mfxU16)(kbps / 8 / mult);
+\t\t\tm_mfxEncParams.mfx.InitialDelayInKB = (mfxU16)(kbps / 16 / mult);
+\t\t}
+\t}
+
+\tmemset(&m_co2, 0, sizeof(mfxExtCodingOption2));
+""", "GopPicSize")
+    # a janela deslizante do controle de taxa usa a taxa de 16 bits; quadros-chave não precisam dela
+    qsv_patch("QSV_Encoder_Internal.cpp", "\tif (HasOptimizedBRCSupport(platform, m_ver, pParams->nRateControl)) {\n\t\tmemset(&m_co3",
+              "\tif (!pParams->bRdsIntra && HasOptimizedBRCSupport(platform, m_ver, pParams->nRateControl)) {\n\t\tmemset(&m_co3",
+              "co3")
+    print("patch-obs: Quick Sync com gravação só de quadros-chave (replay)")

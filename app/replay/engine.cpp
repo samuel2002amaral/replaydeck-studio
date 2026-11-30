@@ -419,6 +419,31 @@ size_t ReplayEngine::diskBacklogMB()
 	return n;
 }
 
+std::string ReplayEngine::chipSummary(bool &intelFailed)
+{
+	std::lock_guard<std::recursive_mutex> lk(mtx);
+	intelFailed = false;
+	std::vector<std::pair<std::string, int>> counts;
+	for (auto &r : recorders) {
+		intelFailed = intelFailed || r->intelFailed();
+		const std::string chip = r->chipLabel();
+		if (chip.empty())
+			continue;
+		auto it = std::find_if(counts.begin(), counts.end(), [&](auto &p) { return p.first == chip; });
+		if (it == counts.end())
+			counts.emplace_back(chip, 1);
+		else
+			it->second++;
+	}
+	std::string s;
+	for (auto &p : counts) {
+		if (!s.empty())
+			s += " \xc2\xb7 ";
+		s += p.first + " " + std::to_string(p.second);
+	}
+	return s;
+}
+
 /* ---------------- transporte ---------------- */
 
 void ReplayEngine::play()
