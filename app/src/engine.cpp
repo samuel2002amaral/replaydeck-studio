@@ -1549,6 +1549,13 @@ void Engine::toggleOverlay(int channel, int id)
 	OBSSourceAutoRelease curOut = obs_get_output_source(channel);
 	Input *prog = input(pgm);
 	obs_source_t *progScene = prog && !ftb ? prog->scene.Get() : nullptr;
+	/* Merge parte da imagem do programa (ou termina nela). Se o programa ainda está no meio de uma
+	 * transição (ex.: stinger voltando do replay), a tela mostra outra coisa: o Merge desenharia a
+	 * entrada nova por cima antes da hora. Nesse caso entra/sai como fade (do nada / para o nada). */
+	const bool progMoving = activeTr && obs_transition_get_time(activeTr) < 1.0f;
+	const bool merge = fx == OverlayFx::Merge && !progMoving;
+	if (fx == OverlayFx::Merge && progMoving)
+		blog(LOG_INFO, "overlay %d: programa em transição — usa fade em vez do merge", channel);
 	if (ov[channel] == id || !input(id)) {
 		Input *was = input(ov[channel]);
 		const int wait = was && beforeOverlayOff ? beforeOverlayOff(was->source) : 0;
@@ -1556,11 +1563,11 @@ void Engine::toggleOverlay(int channel, int id)
 		if (wait <= 0 && fx != OverlayFx::Cut && curOut && curOut.Get() == ovTr[channel].Get()) {
 			/* sai com fade (para o nada) ou merge (de volta para o programa) e só então limpa */
 			obs_source_t *tr = ovTr[channel];
-			setOverlayMute(tr, false, fx == OverlayFx::Merge); /* volta para o programa: ele já toca no canal 0 */
+			setOverlayMute(tr, false, merge); /* volta para o programa: ele já toca no canal 0 */
 			const bool started = obs_transition_start(tr, OBS_TRANSITION_MODE_AUTO, (uint32_t)durationMs,
-								  fx == OverlayFx::Merge ? progScene : nullptr);
-			blog(LOG_INFO, "overlay %d sai com %s (%d ms) %s", channel, fx == OverlayFx::Merge ? "merge" : "fade",
-			     durationMs, started ? "" : "— não começou");
+								  merge ? progScene : nullptr);
+			blog(LOG_INFO, "overlay %d sai com %s (%d ms) %s", channel, merge ? "merge" : "fade", durationMs,
+			     started ? "" : "— não começou");
 			QTimer::singleShot(durationMs + 80, this, [this, channel, gen] {
 				if (ovGen[channel] != gen)
 					return;
@@ -1584,9 +1591,9 @@ void Engine::toggleOverlay(int channel, int id)
 		/* entra com fade (do nada) ou merge (do programa: o que as duas têm em comum se move) */
 		obs_source_t *tr = ovTr[channel];
 		const bool showing = curOut && curOut.Get() == tr && ov[channel];
-		setOverlayMute(tr, fx == OverlayFx::Merge && !showing, false); /* sai do programa: ele já toca no canal 0 */
+		setOverlayMute(tr, merge && !showing, false); /* sai do programa: ele já toca no canal 0 */
 		if (!showing) {
-			obs_transition_set(tr, fx == OverlayFx::Merge ? progScene : nullptr);
+			obs_transition_set(tr, merge ? progScene : nullptr);
 			obs_set_output_source(channel, tr);
 		}
 		obs_transition_start(tr, OBS_TRANSITION_MODE_AUTO, (uint32_t)durationMs, input(id)->scene);

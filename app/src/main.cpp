@@ -598,6 +598,40 @@ int main(int argc, char *argv[])
 			QTimer::singleShot(12500, [] { QProcess::execute("import", {"-window", "root", "/tmp/merge-depois.png"}); });
 			QTimer::singleShot(13000, [] { qApp->quit(); });
 		}
+		if (qEnvironmentVariableIsSet("RDS_SELFTEST_OV_TRANSICAO")) {
+			/* overlay com Merge enquanto o programa ainda está em transição: entra como fade (sem
+			 * desenhar a entrada nova por cima antes da hora); com o programa parado, continua Merge */
+			auto srcA = [] {
+				OBSSourceAutoRelease o = obs_get_output_source(1);
+				OBSSourceAutoRelease a = o ? obs_transition_get_source(o, OBS_TRANSITION_SOURCE_A) : nullptr;
+				return QString(a ? obs_source_get_name(a) : "(nada)");
+			};
+			QTimer::singleShot(700, [srcA] {
+				Engine &e = Engine::get();
+				while (!e.inputs().isEmpty())
+					e.removeInput(e.inputs().first()->id);
+				const uint32_t cores[] = {0xFF2E7D32, 0xFF1565C0, 0xFFB04010};
+				const char *nomes[] = {"CAM1", "CAM2", "PLACAR"};
+				for (int i = 0; i < 3; i++) {
+					OBSDataAutoRelease c = obs_data_create();
+					obs_data_set_int(c, "color", cores[i]);
+					e.addInput("color_source_v3", nomes[i], c);
+				}
+				e.cutTo(e.inputByName("CAM1")->id);
+				e.setOverlayFx(1, OverlayFx::Merge);
+				e.setTransitionMs(600);
+				e.toggleOverlay(1, e.inputByName("PLACAR")->id);
+				blog(LOG_INFO, "[teste-ov] parado: A=%s", srcA().toUtf8().constData());
+			});
+			QTimer::singleShot(2500, [] { Engine::get().toggleOverlay(1, Engine::get().overlay(1)); });
+			QTimer::singleShot(4500, [srcA] {
+				Engine &e = Engine::get();
+				e.takeToProgram(e.inputByName("CAM2")->id, e.fadeTransition(), 3000);
+				e.toggleOverlay(1, e.inputByName("PLACAR")->id);
+				blog(LOG_INFO, "[teste-ov] em transicao: A=%s", srcA().toUtf8().constData());
+			});
+			QTimer::singleShot(9000, [] { qApp->quit(); });
+		}
 		if (qEnvironmentVariableIsSet("RDS_SELFTEST_LAYERS")) {
 			/* abas Posição e Camadas: CÂMERA com o PLACAR como camada 1; PLACAR menor no alto */
 			QTimer::singleShot(700, [&w] {
